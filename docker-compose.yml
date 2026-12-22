@@ -20,14 +20,11 @@ services:
       # - "127.0.0.1:8080:8080"
     environment:
       # ===========================================
-      # REQUIRED: Your Deezer ARL token
-      # Get it from: deezer.com -> DevTools -> Cookies -> arl
-      # ===========================================
-      - DEEMIX_ARL=${DEEMIX_ARL}
-
-      # ===========================================
       # OPTIONAL: Feature Flags
       # ===========================================
+      # false = pass MusicBrainz data through unchanged
+      - DEEZER_ENABLED=${DEEZER_ENABLED:-true}
+
       # Prioritize Deezer albums over MusicBrainz
       - PRIO_DEEMIX=${PRIO_DEEMIX:-false}
 
@@ -39,7 +36,7 @@ services:
       - PREFER_SPECIAL_EDITIONS=${PREFER_SPECIAL_EDITIONS:-false}
 
       # ===========================================
-      # OPTIONAL: Lidarr Connection (for OVERRIDE_MB)
+      # OPTIONAL: Lidarr Connection (finds the artist of an album on single-album refreshes)
       # ===========================================
       - LIDARR_URL=${LIDARR_URL:-}
       - LIDARR_API_KEY=${LIDARR_API_KEY:-}
@@ -56,9 +53,6 @@ services:
       - DEEMIX_MAX_ALBUMS=${DEEMIX_MAX_ALBUMS:-500}
       # Extra mitmdump arguments, e.g. --proxyauth user:pass
       - MITM_EXTRA_ARGS=${MITM_EXTRA_ARGS:-}
-
-    volumes:
-      - ./logs:/app/logs
 
     logging:
       driver: json-file

@@ -1,5 +1,5 @@
 import { FastifyRequest, FastifyReply } from "fastify";
-import { removeKeys } from "./helpers.js";
+import { forwardBody, overrideMb, removeKeys } from "./helpers.js";
 
 const scrobblerApi = "https://ws.audioscrobbler.com";
 
@@ -37,21 +37,10 @@ export async function proxyToScrobbler(req: FastifyRequest, reply: FastifyReply)
     }
   }
 
-  // Bodies arrive either as raw Buffer (non-JSON content types, see the
-  // catch-all parser in index.ts) or as parsed JSON object
-  let body: any = undefined;
-  if (req.method !== "GET" && req.method !== "HEAD" && req.body) {
-    body = Buffer.isBuffer(req.body)
-      ? req.body
-      : typeof req.body === "string"
-        ? req.body
-        : JSON.stringify(req.body);
-  }
-
   const fetchOpts: RequestInit = {
     method: req.method,
     headers,
-    body,
+    body: forwardBody(req),
     signal: AbortSignal.timeout(30000),
   };
 
@@ -87,7 +76,7 @@ export async function proxyToScrobbler(req: FastifyRequest, reply: FastifyReply)
       // HTML error pages sometimes arrive labelled as JSON - pass them through
       return reply.status(res.status).headers(responseHeaders).send(text);
     }
-    if (process.env.OVERRIDE_MB === "true") {
+    if (overrideMb()) {
       json = removeKeys(json, ["mbid"]);
     }
     reply.status(res.status).headers(responseHeaders).send(json);

@@ -39,6 +39,9 @@ test("extractBaseTitle", () => {
   assert.notEqual(extractBaseTitle("Album (Acoustic Version)"), extractBaseTitle("Album"));
   assert.notEqual(extractBaseTitle("Album (Radio Edit)"), extractBaseTitle("Album"));
   assert.equal(extractBaseTitle("Album (Deluxe Version)"), extractBaseTitle("Album"));
+  assert.equal(extractBaseTitle("Album (International Version)"), extractBaseTitle("Album"));
+  assert.notEqual(extractBaseTitle("1989 (Taylor's Version)"), extractBaseTitle("1989"));
+  assert.equal(extractBaseTitle("1989 (Taylor's Version) (Deluxe)"), extractBaseTitle("1989 (Taylor’s Version)"));
 });
 
 test("deduplicateAlbums", () => {
@@ -49,6 +52,13 @@ test("deduplicateAlbums", () => {
   const explicit = { title: "Album", record_type: "album", nb_tracks: 10, explicit_lyrics: true };
   const clean = { title: "Album (Clean Version)", record_type: "album", nb_tracks: 10, explicit_lyrics: false };
   assert.deepEqual(deduplicateAlbums([clean, explicit]), [explicit]);
+
+  // the winner must not depend on nb_tracks, which only search results have, or on the order
+  const standard = { id: 2, title: "LP", record_type: "album" };
+  const deluxe = { id: 1, title: "LP (Deluxe)", record_type: "album", nb_tracks: 40 };
+  const reissue = { id: 3, title: "LP", record_type: "album", nb_tracks: 12 };
+  assert.deepEqual(deduplicateAlbums([reissue, deluxe, standard]), [standard]);
+  assert.deepEqual(deduplicateAlbums([standard, deluxe, reissue]), [standard]);
 
   const prev = process.env.PREFER_SPECIAL_EDITIONS;
   process.env.PREFER_SPECIAL_EDITIONS = "true";

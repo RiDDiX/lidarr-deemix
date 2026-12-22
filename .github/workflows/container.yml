@@ -34,15 +34,8 @@ jobs:
           npm ci
           npm test
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
       - name: Python tests
-        run: |
-          pip install -r python/requirements.txt
-          cd python && python -m unittest discover -s tests -v
+        run: python3 -m unittest discover -s python/tests -v
 
   build:
     needs: test
@@ -80,7 +73,6 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6

@@ -46,10 +46,6 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"          # see the security note below
-    environment:
-      - DEEMIX_ARL=your_deezer_arl_token_here
-    volumes:
-      - ./logs:/app/logs
 ```
 
 > ⚠️ **Security note:** Port 8080 is an **anonymous HTTP forward proxy** (mitmproxy).
@@ -59,11 +55,7 @@ services:
 > network without publishing the port. Proxy authentication can be enabled via
 > `MITM_EXTRA_ARGS=--proxyauth user:pass`.
 
-### Get your Deezer ARL Token
-
-1. Log into [deezer.com](https://www.deezer.com)
-2. Open browser DevTools (F12) → Application → Cookies
-3. Find the `arl` cookie and copy its value
+No Deezer account or ARL token needed - only the public Deezer API is used.
 
 ---
 
@@ -73,19 +65,16 @@ services:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DEEMIX_ARL` | - | **Required** for Deezer integration. Your Deezer ARL token |
+| `DEEZER_ENABLED` | `true` | `false` passes MusicBrainz data through unchanged (also turns off `OVERRIDE_MB`) |
 | `MITM_PORT` | `8080` | External proxy port. **Note:** if you change this, you must also adjust the container port mapping (e.g. `"9090:9090"`) |
 | `PROXY_PORT` | `7171` | Internal Node.js API port (mitmproxy forwards to it) |
-| `DEEMIX_PORT` | `7272` | Internal Deezer API server port |
 | `HOST` | `127.0.0.1` | Listen address of the Node.js API server; must be loopback or `0.0.0.0` (startup probe and HEALTHCHECK use 127.0.0.1) |
-| `DEEMIX_HOST` | `127.0.0.1` | Listen address of the Deezer API server; must be loopback or `0.0.0.0` (startup probe uses 127.0.0.1) |
 | `PROXY_HOST` | `127.0.0.1` | Address mitmproxy forwards intercepted requests to |
 | `PRIO_DEEMIX` | `false` | Prioritize Deezer albums over MusicBrainz |
 | `OVERRIDE_MB` | `false` | Use Deezer data only (ignores MusicBrainz; real MB artist IDs deliberately return 404) |
 | `PREFER_SPECIAL_EDITIONS` | `false` | Prefer Deluxe/Extended editions over standard albums |
 | `DEEMIX_MAX_ALBUMS` | `500` | Cap for Deezer album search results per artist refresh |
-| `DEEMIX_URL` | `http://127.0.0.1:$DEEMIX_PORT` | Deemix server URL (only change for external Deemix instances) |
-| `LIDARR_URL` | - | Your Lidarr instance URL (improves artist matching for Deezer albums) |
+| `LIDARR_URL` | - | Your Lidarr instance URL. Recommended: lets a Deezer album keep its artist when you refresh only that album right after a container restart |
 | `LIDARR_API_KEY` | - | Your Lidarr API key (used together with `LIDARR_URL`) |
 | `LOG_LEVEL` | `info` | Logging level (debug, info, warn, error) |
 | `MITM_EXTRA_ARGS` | - | Extra arguments for mitmdump, e.g. `--proxyauth user:pass` |
@@ -114,12 +103,12 @@ Lidarr's built-in **Spotify integration** (playlist imports, etc.) works automat
 
 ### Without Deezer (MusicBrainz Proxy Only)
 
-You can run without a Deezer ARL - it will just proxy MusicBrainz requests:
-
 ```yaml
 environment:
-  # No DEEMIX_ARL set - Deezer features disabled
+  - DEEZER_ENABLED=false
 ```
+
+> ⚠️ Lidarr then drops Deezer albums without files from MusicBrainz artists on the next refresh.
 
 ### Override MusicBrainz Completely
 
@@ -127,7 +116,6 @@ Use only Deezer data (useful if MusicBrainz data is wrong):
 
 ```yaml
 environment:
-  - DEEMIX_ARL=your_arl
   - OVERRIDE_MB=true
   - LIDARR_URL=http://lidarr:8686
   - LIDARR_API_KEY=your_api_key
@@ -141,23 +129,19 @@ environment:
 
 ```
                          Lidarr-Deemix Container
-                    ┌─────────────────────────────────┐
-┌─────────────┐     │  ┌───────────┐   ┌───────────┐  │     ┌─────────────────┐
-│             │     │  │ mitmproxy │──▶│  Node.js  │──┼────▶│ api.lidarr.audio│
-│   Lidarr    │────▶│  │  (:8080)  │   │  (:7171)  │  │     │   (MusicBrainz) │
-│             │     │  └─────┬─────┘   └─────┬─────┘  │     └─────────────────┘
-└─────────────┘     │        │               │         │
-                    │        │          ┌────┴────┐    │
-                    │  passthrough      │  Deemix │    │
-                    │  (indexers,       │ (:7272) │    │
-                    │   downloads,      └─────────┘    │
-                    │   Spotify)                       │
+                    ┌─────────────────────────────────┐     ┌─────────────────┐
+┌─────────────┐     │  ┌───────────┐   ┌───────────┐  │  ┌─▶│ api.lidarr.audio│
+│             │     │  │ mitmproxy │──▶│  Node.js  │──┼──┤  │  (MusicBrainz)  │
+│   Lidarr    │────▶│  │  (:8080)  │   │  (:7171)  │  │  │  └─────────────────┘
+│             │     │  └─────┬─────┘   └───────────┘  │  │  ┌─────────────────┐
+└─────────────┘     │        │                        │  └─▶│ api.deezer.com  │
+                    │   passthrough                   │     └─────────────────┘
+                    │   (indexers, downloads, Spotify)│
                     └─────────────────────────────────┘
 ```
 
 - **mitmproxy** — Only intercepts `api.lidarr.audio` and `ws.audioscrobbler.com`. All other traffic (indexers, download clients, notifications, Spotify) passes through as a clean TCP tunnel.
-- **Node.js** — Enhances metadata API responses with Deezer data, proxies audioscrobbler.
-- **Deezer API server** — Provides Deezer search and album/artist/track metadata via `deezer-py` (logged in with your ARL).
+- **Node.js** - Enhances metadata API responses with data from the public Deezer API, proxies audioscrobbler.
 
 ---
 
@@ -181,9 +165,9 @@ docker exec lidarr-deemix curl -sf http://localhost:7171/health
 
 | Issue | Solution |
 |-------|----------|
-| "ARL invalid" | Get a fresh ARL token from Deezer |
 | Connection refused | Check if port 8080 is exposed and accessible |
-| No Deezer results | Verify DEEMIX_ARL is set correctly |
+| No Deezer results | Check that `DEEZER_ENABLED` is not `false` and the container can reach `api.deezer.com` |
+| "Upstream request failed" (502) | Deezer or `api.lidarr.audio` did not answer. Lidarr keeps its data and retries on the next refresh |
 
 ---
 

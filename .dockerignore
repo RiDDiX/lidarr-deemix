@@ -62,4 +62,5 @@ downloads/
 test/
 python/tests/
 src/*.test.ts
+src/fetch-stub.ts
 *.spec.*

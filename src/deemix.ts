@@ -1,9 +1,7 @@
-import { getAllLidarrArtists } from "./lidarr.js";
-import { normalize, deduplicateAlbums } from "./helpers.js";
+import { deezer, deezerList } from "./deezer.js";
+import { fetchFromLidarr, getAllLidarrArtists } from "./lidarr.js";
+import { normalize, deduplicateAlbums, extractBaseTitle, overrideMb } from "./helpers.js";
 import type { DeemixEntityType } from "./types.js";
-
-const DEEMIX_URL = process.env.DEEMIX_URL || "http://127.0.0.1:7272";
-const FETCH_TIMEOUT = 10000;
 
 const TYPE_PREFIX: Record<DeemixEntityType, string> = {
   artist: "a",
@@ -40,168 +38,83 @@ export function decodeFakeId(id: string | undefined | null, type: DeemixEntityTy
   // than 12 digits still decode correctly
   const suffix = id.split("-").pop() || "";
   const decoded = suffix.replace(new RegExp(`^${prefix}+`), "");
-  // only digits may reach the Deemix URL path (rejects "..", "/" etc.)
+  // only digits may reach the Deezer URL path (rejects "..", "/" etc.)
   return /^\d+$/.test(decoded) ? decoded : null;
 }
 
-export function sortName(name: string): string {
-  return name.split(" ").reverse().join(", ");
+// albums this process has listed under a MusicBrainz artist -> that artist, as
+// api.lidarr.audio describes it. Lidarr always refreshes the artist right before
+// its albums, so this names the right owner even without LIDARR_URL.
+const albumOwners = new Map<string, any>();
+
+// Also used for the artist inside an album: Lidarr stores that object over the
+// existing artist, so it has to be as complete as the artist response.
+function toArtistDto(a: any) {
+  return {
+    artistaliases: [],
+    artistname: a["name"],
+    disambiguation: "",
+    genres: [],
+    id: fakeId(a["id"], "artist"),
+    images: a["picture_xl"] ? [{ CoverType: "Poster", Url: a["picture_xl"] }] : [],
+    links: [{ target: a["link"] || `https://www.deezer.com/artist/${a["id"]}`, type: "deezer" }],
+    oldids: [],
+    overview: "!!--Imported from Deemix--!!",
+    rating: { Count: 0, Value: null },
+    status: "active",
+    type: "Artist",
+  };
 }
 
-// Deezer answers errors with HTTP 200 and {"error": {...}}; entity endpoints
-// without an id are treated the same way. The timer also covers the body read.
-async function fetchJson(url: string, entity = false): Promise<any> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
-  try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) {
-      throw new Error(`Deemix request failed: ${response.status} ${url}`);
-    }
-    const j = (await response.json()) as any;
-    if (!j || j["error"] || (entity && j["id"] == null)) return null;
-    return j;
-  } finally {
-    clearTimeout(timeoutId);
-  }
+function searchArtists(name: string): Promise<any[]> {
+  // Deezer rejects an empty query
+  return name ? deezerList(`/search/artist?limit=100&q=${encodeURIComponent(name)}`) : Promise.resolve([]);
 }
 
-async function searchDeemixArtists(name: string): Promise<any[]> {
-  try {
-    const j = await fetchJson(
-      `${DEEMIX_URL}/search/artists?limit=100&offset=0&q=${encodeURIComponent(name)}`
-    );
-    return Array.isArray(j?.["data"]) ? j["data"] : [];
-  } catch (error) {
-    console.error("Error searching Deemix artists:", error);
-    return [];
-  }
-}
-
-export async function deemixAlbum(id: string): Promise<any> {
-  try {
-    return await fetchJson(`${DEEMIX_URL}/albums/${id}`, true);
-  } catch (error) {
-    console.error("Error fetching Deemix album:", error);
-    return null;
-  }
-}
-
-// Returns null on failure (network, HTTP error, bad payload) so callers can
-// tell "no tracks" apart from "tracks unavailable right now"
-async function deemixTracks(id: string): Promise<any[] | null> {
-  try {
-    const j = await fetchJson(`${DEEMIX_URL}/album/${id}/tracks`);
-    return Array.isArray(j?.data) ? j.data : null;
-  } catch (error) {
-    console.error("Error fetching Deemix tracks:", error);
-    return null;
-  }
-}
-
-// raw /artists/{id} payload: artist fields plus albums.data (the discography)
-async function deemixArtistPayload(id: string | number): Promise<any> {
-  try {
-    return await fetchJson(`${DEEMIX_URL}/artists/${id}`, true);
-  } catch (error) {
-    console.error("Error fetching Deemix artist:", error);
-    return null;
-  }
+function discography(id: string | number): Promise<any[]> {
+  return deezerList(`/artist/${id}/albums?limit=300`);
 }
 
 export async function deemixArtist(id: string): Promise<any> {
-  try {
-    const j = await deemixArtistPayload(id);
-    if (!j) return null;
+  const [artist, albums] = await Promise.all([
+    deezer(`/artist/${id}`),
+    deezer(`/artist/${id}/albums?limit=300`),
+  ]);
+  if (!artist) return null;
+  if (!albums) throw new Error(`Deezer sent no albums for artist ${id}`);
 
-    const artistAlbums: any[] = deduplicateAlbums(
-      Array.isArray(j?.["albums"]?.["data"]) ? j["albums"]["data"] : []
-    );
-
-    return {
-      Albums: [
-        ...artistAlbums.map(toAlbumDto),
-      ],
-      artistaliases: [],
-      artistname: j["name"],
-      disambiguation: "",
-      genres: [],
-      id: fakeId(j["id"], "artist"),
-      images: [{ CoverType: "Poster", Url: j["picture_xl"] }],
-      links: [
-        {
-          target: j["link"],
-          type: "deezer",
-        },
-      ],
-      oldids: [],
-      overview: "!!--Imported from Deemix--!!",
-      rating: { Count: 0, Value: null },
-      sortname: sortName(j["name"]),
-      status: "active",
-      type: "Artist",
-    };
-  } catch (error) {
-    console.error("Error fetching Deemix artist:", error);
-    return null;
-  }
+  for (const a of albums.data) albumOwners.delete(String(a.id));
+  return { ...toArtistDto(artist), Albums: deduplicateAlbums(albums.data).map(toAlbumDto) };
 }
 
 // Deezer's account for compilations ("Various Artists" / "Verschillende artiesten" /
 // "Verschiedene Interpreten" - the name is locale-dependent, the id is not)
 const DEEZER_VARIOUS_ARTISTS_ID = 5080;
 
-// With a known Deezer artist id the discography comes from /artists/{id}
-// (albums.data) and text-search hits must belong to that id, so same-name
-// artists don't merge. Without an id the old name match is the only option.
-// Compilations only count when their title names the artist.
-async function deemixAlbums(name: string, deezerId?: string | number): Promise<any[]> {
-  try {
-    const parsedMax = parseInt(process.env.DEEMIX_MAX_ALBUMS || "500");
-    const maxAlbums = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 500;
-    const wanted = normalize(name);
-    const hasId = deezerId != null && deezerId !== "";
+// The discography plus text-search hits. Hits must belong to the same Deezer
+// id, so same-name artists don't merge; compilations only count when their
+// title names the artist.
+async function artistAlbums(name: string, deezerId: string | number): Promise<any[]> {
+  const parsedMax = parseInt(process.env.DEEMIX_MAX_ALBUMS || "500");
+  const maxAlbums = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 500;
+  const wanted = normalize(name);
 
-    const [payload, found] = await Promise.all([
-      hasId ? deemixArtistPayload(deezerId) : null,
-      searchDeemixAlbums(name, maxAlbums),
-    ]);
-    const discography: any[] = Array.isArray(payload?.["albums"]?.["data"])
-      ? payload["albums"]["data"]
-      : [];
-
-    const matches = found.filter((a) => {
-      const artistId = a?.["artist"]?.["id"];
-      if (artistId === DEEZER_VARIOUS_ARTISTS_ID) {
-        // padded so "Yes" does not match "Eyes"
-        return wanted !== "" && ` ${normalize(a["title"])} `.includes(` ${wanted} `);
-      }
-      return hasId
-        ? String(artistId) === String(deezerId)
-        : normalize(a?.["artist"]?.["name"]) === wanted;
-    });
-
-    return [...discography, ...matches];
-  } catch (error) {
-    console.error("Error fetching Deemix albums:", error);
-    return [];
-  }
+  const [own, found] = await Promise.all([discography(deezerId), searchAlbums(name, maxAlbums)]);
+  const matches = found.filter((a) => {
+    const artistId = a?.["artist"]?.["id"];
+    return artistId === DEEZER_VARIOUS_ARTISTS_ID
+      ? // padded so "Yes" does not match "Eyes"
+        ` ${normalize(a["title"])} `.includes(` ${wanted} `)
+      : String(artistId) === String(deezerId);
+  });
+  return [...own, ...matches];
 }
 
-async function searchDeemixAlbums(name: string, maxAlbums: number): Promise<any[]> {
+async function searchAlbums(name: string, maxAlbums: number): Promise<any[]> {
   const albums: any[] = [];
   let total = maxAlbums;
   for (let start = 0; start < Math.min(total, maxAlbums); start += 100) {
-    let j: any;
-    try {
-      j = await fetchJson(
-        `${DEEMIX_URL}/search/albums?limit=100&offset=${start}&q=${encodeURIComponent(name)}`
-      );
-    } catch (error) {
-      // keep the pages fetched so far
-      console.error("Deemix albums search failed:", error);
-      break;
-    }
+    const j = await deezer(`/search/album?limit=100&index=${start}&q=${encodeURIComponent(name)}`);
     const batch = Array.isArray(j?.data) ? j.data : [];
     if (batch.length === 0) break;
     albums.push(...batch);
@@ -241,188 +154,93 @@ export function isLiveTitle(title: string): boolean {
   return /[(\[-]\s*live\b|\blive\s+(at|in|from)\b/i.test(title || "");
 }
 
-export async function getAlbum(id: string) {
-  try {
-    const d = await deemixAlbum(id);
-    if (!d) {
-      console.error("Failed to fetch album data from Deemix");
-      return null;
-    }
+// The artist object for an album response; its id decides where Lidarr files the album
+async function albumArtist(albumId: string, d: any): Promise<any> {
+  const owner = albumOwners.get(albumId);
+  if (owner && !overrideMb()) return owner;
 
-    const contributors = d["contributors"]?.map((c: any) => ({
-      id: fakeId(c["id"], "artist"),
-      artistaliases: [],
-      artistname: c["name"],
-      disambiguation: "",
-      overview: "!!--Imported from Deemix--!!",
-      genres: [],
-      images: [],
-      links: [],
-      oldids: [],
-      sortname: sortName(c["name"]),
-      status: "active",
-      type: "Artist",
-    })) || [];
-
-    const lidarrArtists = await getAllLidarrArtists();
-
-    let lidarr: any = null;
-    let deemixMatch: any = null;
-
-    // first contributor wins on equal normalized names, as in the old nested loop
-    const contributorsByName = new Map<string, any>();
-    for (const c of contributors) {
-      const key = normalize(c["artistname"]);
-      if (key && !contributorsByName.has(key)) contributorsByName.set(key, c);
-    }
-
-    for (const la of lidarrArtists) {
-      if (!la["artistName"]) continue;
-      const c = contributorsByName.get(normalize(la["artistName"]));
-      if (c) {
-        lidarr = la;
-        deemixMatch = c;
-        break;
-      }
-    }
-
-    const fallbackContributor =
-      deemixMatch ||
-      contributors[0] ||
-      (d["artist"]
-        ? {
-            id: fakeId(d["artist"]["id"], "artist"),
-            artistaliases: [],
-            artistname: d["artist"]["name"],
-            disambiguation: "",
-            overview: "!!--Imported from Deemix--!!",
-            genres: [],
-            images: [],
-            links: d["artist"]["link"]
-              ? [
-                  {
-                    target: d["artist"]["link"],
-                    type: "deezer",
-                  },
-                ]
-              : [],
-            oldids: [],
-            sortname: sortName(d["artist"]["name"]),
-            status: "active",
-            type: "Artist",
-          }
-        : null);
-
-    const buildArtistPayload = (artist: any) => ({
-      id: artist["id"],
-      artistname: artist["artistname"],
-      artistaliases: artist["artistaliases"] || [],
-      disambiguation: artist["disambiguation"] || "",
-      overview: artist["overview"] || "",
-      genres: artist["genres"] || [],
-      images: artist["images"] || [],
-      links: artist["links"] || [],
-      oldids: artist["oldids"] || [],
-      sortname: artist["sortname"] || sortName(artist["artistname"]),
-      status: artist["status"] || "active",
-      type: artist["type"] || "Artist",
-    });
-
-    let lidarr2: any;
-
-    if (process.env.OVERRIDE_MB === "true") {
-      if (!fallbackContributor) {
-        throw new Error("Could not determine Deemix artist for album");
-      }
-      lidarr2 = buildArtistPayload(fallbackContributor);
-    } else if (lidarr) {
-      lidarr2 = buildArtistPayload({
-        id: lidarr["foreignArtistId"],
-        artistname: lidarr["artistName"],
-        artistaliases: [],
-        disambiguation: "",
-        overview: "",
-        genres: [],
-        images: [],
-        links: [],
-        oldids: [],
-        sortname: sortName(lidarr["artistName"]),
-        status: "active",
-        type: "Artist",
-      });
-    } else if (fallbackContributor) {
-      lidarr2 = buildArtistPayload(fallbackContributor);
-    } else {
-      throw new Error("Unable to resolve artist information for album");
-    }
-
-    const tracks = await deemixTracks(d["id"]);
-    if (tracks === null) {
-      // Fail the whole album fetch instead of answering with an empty track
-      // list - a 0-track 200 would make Lidarr wipe existing tracks on refresh
-      console.error(`Tracks for album ${d["id"]} unavailable, failing the album fetch`);
-      return null;
-    }
-    return {
-      aliases: [],
-      artistid: lidarr2["id"],
-      artists: [lidarr2],
-      disambiguation: "",
-      genres: [],
-      id: fakeId(d["id"], "album"),
-      images: [{ CoverType: "Cover", Url: d["cover_xl"] }],
-      links: [],
-      oldids: [],
-      overview: "!!--Imported from Deemix--!!",
-      rating: { Count: 0, Value: null },
-      releasedate: d["release_date"],
-      releases: [
-        {
-          country: ["Worldwide"],
-          disambiguation: "",
-          id: fakeId(d["id"], "release"),
-          label: d["label"] ? [d["label"]] : [],
-          media: [...new Set(tracks.map((t: any) => t["disk_number"] || 1))].map((n) => ({
-            Format: "CD",
-            Name: "",
-            Position: n,
-          })),
-          oldids: [],
-          releasedate: d["release_date"],
-          status: "Official",
-          title: d["title"],
-          tracks: tracks.map((t: any, idx: number) => ({
-            // PascalCase - that's what Lidarr expects here
-            Id: fakeId(t["id"], "track"),
-            ArtistCredit: [],
-            Title: t["title"],
-            // Deezer's album-tracks payload uses track_position (not track_number)
-            TrackPosition: t["track_position"] ?? idx + 1,
-            MediumNumber: t["disk_number"] || 1,
-            Duration: (t["duration"] ?? 0) * 1000,
-            RecordingId: fakeId(t["id"], "recording"),
-            // legacy lowercase fields for compatibility
-            artistid: lidarr2["id"],
-            durationms: (t["duration"] ?? 0) * 1000,
-            id: fakeId(t["id"], "track"),
-            mediumnumber: t["disk_number"] || 1,
-            oldids: [],
-            oldrecordingids: [],
-            recordingid: fakeId(t["id"], "recording"),
-            trackname: t["title"],
-            tracknumber: `${t["track_position"] ?? idx + 1}`,
-            trackposition: t["track_position"] ?? idx + 1,
-          })),
-        },
-      ],
-      secondarytypes: getSecondaryTypes(d["title"], d["record_type"]),
-      title: d["title"],
-      type: mapRecordType(d["record_type"]).type,
-    };
-  } catch (error) {
-    console.error("Error getting album:", error);
-    return null;
+  const contributors: any[] = d["contributors"]?.length ? d["contributors"] : d["artist"] ? [d["artist"]] : [];
+  if (contributors.length === 0) {
+    throw new Error(`Unable to resolve artist information for album ${albumId}`);
   }
+
+  const library = new Map<string, any>();
+  for (const la of await getAllLidarrArtists()) {
+    const key = normalize(la["artistName"]);
+    if (key && !library.has(key)) library.set(key, la);
+  }
+
+  // Deezer names the main artist first, so its order decides, not Lidarr's
+  const known = contributors.find((c) => library.has(normalize(c["name"])));
+  if (!known) return toArtistDto(contributors[0]);
+
+  const foreignId = library.get(normalize(known["name"]))["foreignArtistId"];
+  if (overrideMb() || isFakeId(foreignId, "artist")) return toArtistDto(known);
+
+  const mbArtist = await fetchFromLidarr(`/api/v0.4/artist/${encodeURIComponent(foreignId)}`);
+  if (!mbArtist) throw new Error(`Artist ${foreignId} not found on api.lidarr.audio`);
+  return withoutAlbums(mbArtist);
+}
+
+function withoutAlbums({ Albums: _albums, ...artist }: any) {
+  return artist;
+}
+
+export async function getAlbum(id: string): Promise<any> {
+  const d = await deezer(`/album/${id}`);
+  if (!d) return null;
+
+  const artist = await albumArtist(id, d);
+  // throws when unavailable - a 0-track answer would make Lidarr wipe existing tracks
+  const tracks = await deezerList(`/album/${d["id"]}/tracks?limit=-1`);
+
+  return {
+    aliases: [],
+    artistid: artist["id"],
+    artists: [artist],
+    disambiguation: "",
+    genres: [],
+    id: fakeId(d["id"], "album"),
+    images: [{ CoverType: "Cover", Url: d["cover_xl"] }],
+    links: [],
+    oldids: [],
+    overview: "!!--Imported from Deemix--!!",
+    rating: { Count: 0, Value: null },
+    releasedate: d["release_date"],
+    releases: [
+      {
+        country: ["Worldwide"],
+        disambiguation: "",
+        id: fakeId(d["id"], "release"),
+        label: d["label"] ? [d["label"]] : [],
+        media: [...new Set(tracks.map((t: any) => t["disk_number"] || 1))].map((n) => ({
+          Format: "CD",
+          Name: "",
+          Position: n,
+        })),
+        oldids: [],
+        releasedate: d["release_date"],
+        status: "Official",
+        title: d["title"],
+        tracks: tracks.map((t: any, idx: number) => ({
+          artistid: artist["id"],
+          durationms: (t["duration"] ?? 0) * 1000,
+          id: fakeId(t["id"], "track"),
+          mediumnumber: t["disk_number"] || 1,
+          oldids: [],
+          oldrecordingids: [],
+          recordingid: fakeId(t["id"], "recording"),
+          trackname: t["title"],
+          // Deezer's album-tracks payload uses track_position (not track_number)
+          tracknumber: `${t["track_position"] ?? idx + 1}`,
+          trackposition: t["track_position"] ?? idx + 1,
+        })),
+      },
+    ],
+    secondarytypes: getSecondaryTypes(d["title"], d["record_type"]),
+    title: d["title"],
+    type: mapRecordType(d["record_type"]).type,
+  };
 }
 
 function toAlbumDto(a: any) {
@@ -436,20 +254,6 @@ function toAlbumDto(a: any) {
   };
 }
 
-export async function getAlbums(name: string, deezerId?: string | number) {
-  try {
-    const dalbums = await deemixAlbums(name, deezerId);
-
-    // smart dedupe: picks the "best" album when there are duplicates
-    const dedupedAlbums = deduplicateAlbums(dalbums);
-
-    return dedupedAlbums.map(toAlbumDto);
-  } catch (error) {
-    console.error("Error getting albums:", error);
-    return [];
-  }
-}
-
 export async function search(
   lidarr: any[],
   query: string,
@@ -460,12 +264,12 @@ export async function search(
     lidarr = [];
   }
   
-  const dartists = await searchDeemixArtists(query);
+  const dartists = await searchArtists(query);
 
   let didx = -1;
   // mutated in place, so no write-back into lidarr is needed
   const lartist =
-    process.env.OVERRIDE_MB !== "true"
+    !overrideMb()
       ? lidarr.find((artist) => artist["album"] === null)
       : undefined;
   if (lartist) {
@@ -494,31 +298,7 @@ export async function search(
     dartists.splice(didx, 1);
   }
 
-  let dtolartists: any[] = dartists.map((d) => ({
-    artist: {
-      artistaliases: [],
-      artistname: d["name"],
-      sortname: sortName(d["name"]),
-      genres: [],
-      id: fakeId(d["id"], "artist"),
-      images: [
-        {
-          CoverType: "Poster",
-          Url: d["picture_xl"],
-        },
-      ],
-      links: [
-        {
-          target: d["link"],
-          type: "deezer",
-        },
-      ],
-      type:
-        ((d["type"] as string) || "artist").charAt(0).toUpperCase() +
-        ((d["type"] as string) || "artist").slice(1),
-    },
-    album: null,
-  }));
+  let dtolartists: any[] = dartists.map((d) => ({ artist: toArtistDto(d), album: null }));
 
   // query is already decoded by Fastify - decoding again would throw
   // URIError on literal '%' in search terms
@@ -537,7 +317,7 @@ export async function search(
 
   if (!isManual) {
     dtolartists = dtolartists.map((a) => a.artist);
-    if (process.env.OVERRIDE_MB === "true") {
+    if (overrideMb()) {
       const exact = dtolartists.filter(
         (a) => normalize(a["artistname"]) === normalize(query)
       );
@@ -547,67 +327,48 @@ export async function search(
 
   lidarr = [...lidarr, ...dtolartists];
 
-  if (process.env.OVERRIDE_MB === "true") {
+  if (overrideMb()) {
     lidarr = dtolartists;
   }
 
   return lidarr;
 }
 
-async function getArtistByName(name: string) {
-  const artists = await searchDeemixArtists(name);
-  return artists.find((a) => normalize(a["name"]) === normalize(name));
-}
+/** Adds Deezer's poster and missing albums to a MusicBrainz artist. */
+export async function getArtist(lidarr: any): Promise<any> {
+  const name = lidarr["artistname"];
+  const artist = (await searchArtists(name)).find((a) => normalize(a["name"]) === normalize(name));
+  if (!artist) return lidarr;
 
-export async function getArtist(lidarr: any) {
-  try {
-    if (lidarr["error"]) return lidarr;
+  const found = await artistAlbums(name, artist["id"]);
+  const albums = deduplicateAlbums(found).map(toAlbumDto);
+
+  const baseTitles = (list: any[]) => new Set(list.map((a) => extractBaseTitle(a["Title"] || "")));
+  const mbAlbums: any[] = lidarr["Albums"] ?? [];
+  const mbTitles = baseTitles(mbAlbums);
+  // a shared name is not enough: MusicBrainz knows seven bands called Nirvana
+  const sameArtist = mbAlbums.length === 0 || albums.some((a) => mbTitles.has(extractBaseTitle(a.Title)));
+
+  if (sameArtist) {
     lidarr["images"] ??= [];
-    lidarr["Albums"] ??= [];
-    const artist = await getArtistByName(lidarr["artistname"]);
-    if (typeof artist === "undefined") {
-      return lidarr;
+    if (!lidarr["images"].some((i: any) => i["CoverType"] === "Poster") && artist["picture_xl"]) {
+      lidarr["images"].push({ CoverType: "Poster", Url: artist["picture_xl"] });
     }
-    if (!lidarr["images"].some((i: any) => i["CoverType"] === "Poster")) {
-      (lidarr["images"] as any[]).push({
-        CoverType: "Poster",
-        Url: artist!["picture_xl"],
-      });
-    }
-
-    const albums = await getAlbums(lidarr["artistname"], artist["id"]);
-
-    let existing = lidarr["Albums"].map((a: any) => normalize(a["Title"]));
+    // only titles count here: Deezer often files MusicBrainz singles as EP or album
     if (process.env.PRIO_DEEMIX === "true") {
-      existing = albums.map((a: any) => normalize(a["Title"]));
-    }
-    if (process.env.OVERRIDE_MB === "true") {
-      lidarr["images"] = [
-        {
-          CoverType: "Poster",
-          Url: artist!["picture_xl"],
-        },
+      const deezerTitles = baseTitles(albums);
+      lidarr["Albums"] = [
+        ...mbAlbums.filter((a) => !deezerTitles.has(extractBaseTitle(a["Title"] || ""))),
+        ...albums,
       ];
-      lidarr["Albums"] = albums;
     } else {
-      if (process.env.PRIO_DEEMIX === "true") {
-        lidarr["Albums"] = [
-          ...lidarr["Albums"].filter(
-            (a: any) => !existing.includes(normalize(a["Title"]))
-          ),
-          ...albums,
-        ];
-      } else {
-        lidarr["Albums"] = [
-          ...lidarr["Albums"],
-          ...albums.filter((a) => !existing.includes(normalize(a["Title"]))),
-        ];
-      }
+      lidarr["Albums"] = [...mbAlbums, ...albums.filter((a) => !mbTitles.has(extractBaseTitle(a.Title)))];
     }
-
-    return lidarr;
-  } catch (error) {
-    console.error("Error getting artist:", error);
-    return lidarr;
   }
+
+  // every hit, not only the listed ones: albums Lidarr already has files for are
+  // still refreshed after they drop out of the list, and must keep their artist
+  const owner = withoutAlbums(lidarr);
+  for (const a of found) albumOwners.set(String(a["id"]), owner);
+  return lidarr;
 }

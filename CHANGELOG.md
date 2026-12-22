@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+#### Breaking
+- `DEEMIX_ARL` is gone, please remove it from your config. Only the public Deezer API was ever used, so the login did nothing except hold your account token. Without an ARL, Deezer is now active too; use `DEEZER_ENABLED=false` for a plain MusicBrainz proxy.
+- `DEEMIX_URL`, `DEEMIX_PORT` and `DEEMIX_HOST` are gone together with the Python Deezer server. Node talks to Deezer directly.
+- `HOST` defaults to `127.0.0.1` (was `0.0.0.0`). Set `HOST=0.0.0.0` if you use port 7171 directly.
+- The container no longer runs as root and no longer writes `/app/logs`. Use `docker logs`; the volume can be removed.
+- The `latest` image follows releases now. Use the `main` tag for the current state of the branch.
+
+#### Fixed
+- **Deleted entries**: when Deezer was down or rate limited, Lidarr got a 404 or an artist without its Deezer albums and deleted everything without files. It now gets a 502 and keeps its data.
+- **Duplicate artists**: Deezer albums of a MusicBrainz artist were moved to a new Deezer artist if `LIDARR_URL` was not set.
+- **Lost artist details**: refreshing a Deezer album cleared overview, images, genres and links of its MusicBrainz artist.
+- **Wrong artist**: albums with several artists could end up with the guest instead of the main artist.
+- **Same name, different band**: an artist only gets Deezer albums if at least one title matches its MusicBrainz albums (or it has none there).
+- **Re-recordings**: "1989 (Taylor's Version)" no longer replaces "1989".
+- **Editions**: "Bleach (Deluxe Edition)" is no longer added next to "Bleach" from MusicBrainz, and the chosen edition no longer changes between refreshes.
+
+#### Heads up
+- On the next refresh some Deezer albums without files will disappear (wrong band, duplicate editions) or switch to another edition once.
+
+---
+
 ## [2.3.0] - 2026-08-05
 
 ### 🩹 Search Fixes, Hardening & Big Cleanup

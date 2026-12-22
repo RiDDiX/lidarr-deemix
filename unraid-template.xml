@@ -21,7 +21,7 @@
   <DonateLink/>
   <Requires/>
   <Config Name="Proxy" Target="8080" Default="" Mode="tcp" Description="Port for Proxy" Type="Port" Display="always" Required="true" Mask="false">16080</Config>
-  <Config Name="DEEMIX_ARL" Target="DEEMIX_ARL" Default="" Mode="" Description="Your Deezer ARL token to fetch artists/albums from Deezer. Without it, the container works as a plain MusicBrainz proxy." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="DEEZER_ENABLED" Target="DEEZER_ENABLED" Default="true" Mode="" Description="Add Deezer artists/albums. Set to false to pass MusicBrainz data through unchanged" Type="Variable" Display="always" Required="false" Mask="false">true</Config>
   <Config Name="OVERRIDE_MB" Target="OVERRIDE_MB" Default="false" Mode="" Description="Only use Deezer artists/albums instead of MusicBrainz (WARNING: removes MB-imported artists)" Type="Variable" Display="always" Required="false" Mask="false">false</Config>
   <Config Name="PRIO_DEEMIX" Target="PRIO_DEEMIX" Default="false" Mode="" Description="Prefer Deezer albums over MusicBrainz albums when both exist" Type="Variable" Display="always" Required="false" Mask="false">false</Config>
   <Config Name="PREFER_SPECIAL_EDITIONS" Target="PREFER_SPECIAL_EDITIONS" Default="false" Mode="" Description="Prefer Deluxe/Extended editions over standard albums during deduplication" Type="Variable" Display="always" Required="false" Mask="false">false</Config>

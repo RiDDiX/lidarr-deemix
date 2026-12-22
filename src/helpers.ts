@@ -1,5 +1,21 @@
 // helpers.ts
 import latinize from "latinize";
+import type { FastifyRequest } from "fastify";
+
+export const deezerEnabled = () => process.env.DEEZER_ENABLED !== "false";
+// without Deezer there is nothing to override MusicBrainz with
+export const overrideMb = () => deezerEnabled() && process.env.OVERRIDE_MB === "true";
+
+/**
+ * Request body as it can be passed to fetch(): non-JSON bodies arrive as raw
+ * Buffer (catch-all parser in app.ts), parsed JSON is re-serialized.
+ */
+export function forwardBody(req: FastifyRequest): any {
+  if (req.method === "GET" || req.method === "HEAD" || !req.body) return undefined;
+  return Buffer.isBuffer(req.body) || typeof req.body === "string"
+    ? req.body
+    : JSON.stringify(req.body);
+}
 
 /**
  * Normalizes a string for comparisons:
@@ -71,10 +87,11 @@ const EDITION_SUFFIXES = [
 /**
  * Bracket content is only stripped when it contains an edition keyword -
  * "(Live)", "(Vol. 2)" or "(Acoustic)" are separate albums and must not
- * get merged into the main album.
+ * get merged into the main album. A bare "version" is no edition keyword:
+ * "1989 (Taylor's Version)" is a new recording.
  */
 const EDITION_KEYWORDS_RE =
-  /\b(remaster(ed)?|deluxe|edition|version|explicit|expanded|extended|bonus|anniversary|collector'?s?|clean|premium)\b/i;
+  /\b(remaster(ed)?|deluxe|edition|(international|special|complete|ultimate) version|explicit|expanded|extended|bonus|anniversary|collector'?s?|clean|premium)\b/i;
 const LIVE_RE = /\blive\b/i;
 // different recordings, not editions: "(Acoustic Version)" must not merge with the album
 const DISTINCT_VERSION_RE = /\b(acoustic|instrumental|mono|demo|radio|karaoke|remix|edit)\b/i;
@@ -141,85 +158,28 @@ export function isSpecialEdition(title: string): boolean {
 }
 
 /**
- * Quality score for an album - higher score = better/more complete version.
- *
- * - base score for every album
- * - bonus for more tracks (deluxe usually has more)
- * - bonus/penalty for special editions depending on preference
- * - explicit versions preferred (uncensored = complete)
- */
-export function calculateAlbumScore(album: any, preferSpecialEditions: boolean): number {
-  let score = 100;
-
-  const title = album["title"] || album["Title"] || "";
-  const nbTracks = album["nb_tracks"] || 0;
-  const isExplicit = album["explicit_lyrics"] === true;
-  const isSpecial = isSpecialEdition(title);
-
-  // +1 per track, capped at +30
-  score += Math.min(nbTracks, 30);
-
-  if (preferSpecialEditions) {
-    if (isSpecial) score += 25;
-  } else {
-    // prefer the original, but a special edition with more tracks can still win
-    if (isSpecial) score -= 15;
-  }
-
-  if (isExplicit) score += 10;
-
-  return score;
-}
-
-/**
- * Deduplicates albums:
- * 1. group albums by record type and normalized base title
- * 2. within each group, keep the album with the highest score
- * 3. ties are broken by track count
+ * Deduplicates albums: groups them by record type and normalized base title
+ * and keeps one per group - the preferred edition kind first (see
+ * PREFER_SPECIAL_EDITIONS), then explicit (uncensored) releases, then the
+ * lowest id. Track counts are no criterion: Deezer only sends them in search
+ * results, so the winner would depend on where an album was found.
  *
  * @param albums raw Deezer album objects
- * @returns deduplicated array with the best version of each album
  */
 export function deduplicateAlbums(albums: any[]): any[] {
-  if (!albums || albums.length === 0) return [];
-
   const preferSpecial = process.env.PREFER_SPECIAL_EDITIONS === "true";
-  const albumGroups = new Map<string, any[]>();
+  const compare = (a: any, b: any) =>
+    Number(isSpecialEdition(b.title) === preferSpecial) - Number(isSpecialEdition(a.title) === preferSpecial) ||
+    Number(b.explicit_lyrics === true) - Number(a.explicit_lyrics === true) ||
+    a.id - b.id;
 
+  const best = new Map<string, any>();
   for (const album of albums) {
-    const title = album["title"] || "";
-    if (!title) continue;
-
+    if (!album.title) continue;
     // a single and an album sharing a name are different releases
-    const key = `${album.record_type ?? ""}|${extractBaseTitle(title)}`;
-
-    if (!albumGroups.has(key)) {
-      albumGroups.set(key, []);
-    }
-    albumGroups.get(key)!.push(album);
+    const key = `${album.record_type ?? ""}|${extractBaseTitle(album.title)}`;
+    const current = best.get(key);
+    if (!current || compare(album, current) < 0) best.set(key, album);
   }
-
-  const result: any[] = [];
-
-  for (const group of albumGroups.values()) {
-    if (group.length === 1) {
-      result.push(group[0]);
-      continue;
-    }
-
-    const scored = group
-      .map((album) => ({
-        album,
-        score: calculateAlbumScore(album, preferSpecial),
-        tracks: album["nb_tracks"] || 0,
-      }))
-      .sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        return b.tracks - a.tracks;
-      });
-
-    result.push(scored[0].album);
-  }
-
-  return result;
+  return [...best.values()];
 }
