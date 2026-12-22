@@ -29,7 +29,7 @@ RUN npm run build && npm prune --omit=dev
 # =================
 FROM alpine:3.24
 
-ARG VERSION=2.3.0
+ARG VERSION=3.0.0
 
 LABEL org.opencontainers.image.title="Lidarr-Deemix"
 LABEL org.opencontainers.image.description="Enrich Lidarr with Deezer metadata via proxy"
